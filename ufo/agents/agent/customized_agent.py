@@ -108,6 +108,7 @@ class LinuxAgent(CustomizedAgent):
         screenshot_url: str = None,
         annotated_screenshot_url: str = None,
         desktop_observation: Dict[str, Any] = None,
+        sentry_guidance: str = None,
     ) -> List[Dict[str, Union[str, List[Dict[str, str]]]]]:
         """
         Construct the prompt message for the AppAgent.
@@ -131,6 +132,7 @@ class LinuxAgent(CustomizedAgent):
             screenshot_url=screenshot_url,
             annotated_screenshot_url=annotated_screenshot_url,
             desktop_observation=desktop_observation,
+            sentry_guidance=sentry_guidance,
         )
 
         if blackboard_prompt:

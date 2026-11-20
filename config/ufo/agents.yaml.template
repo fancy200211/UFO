@@ -59,6 +59,13 @@ APP_AGENT:
   EXAMPLE_PROMPT: "ufo/prompts/examples/{mode}/app_agent_example.yaml"
   EXAMPLE_PROMPT_AS: "ufo/prompts/examples/{mode}/app_agent_example_as.yaml"
 
+# Linux Sentry inherits APP_AGENT's model connection unless overridden here.
+SENTRY_AGENT:
+  ENABLED: false
+  PROMPT: "ufo/prompts/sentry.yaml"
+  PLAYBOOK_PATH: "data/sentry/playbook.json"
+  PLAYBOOK_TOP_K: 3
+
 BACKUP_AGENT:
   VISUAL_MODE: True  # Whether to use the visual mode
   API_TYPE: "openai"  # The API type: "openai" for OpenAI API, "aoai" for Azure OpenAI

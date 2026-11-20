@@ -13,6 +13,7 @@ from ufo.agents.agent.customized_agent import LinuxAgent, MobileAgent
 from ufo.agents.agent.host_agent import AgentFactory, HostAgent
 from config.config_loader import get_ufo_config
 from ufo.module.basic import BaseRound, BaseSession
+from ufo.module.context import ContextNames
 
 ufo_config = get_ufo_config()
 
@@ -92,6 +93,7 @@ class LinuxBaseSession(BaseSession):
         Reset the session state for a new session.
         This includes resetting any Linux-specific agents and session state.
         """
+        self.context.set(ContextNames.SENTRY_STATE, {})
         self._agent.set_state(self._agent.default_state)
 
 

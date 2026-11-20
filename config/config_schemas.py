@@ -8,6 +8,7 @@ Hybrid design: Fixed typed fields + dynamic field support.
 """
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 
@@ -627,6 +628,7 @@ class UFOConfig:
 
     # ========== Raw Dictionary (Backward Compatible) ==========
     _raw: Dict[str, Any] = field(default_factory=dict, repr=False)
+    sentry_agent: AgentConfig = field(default_factory=lambda: AgentConfig.from_dict(UFOConfig.sentry_settings({})))
 
     def __getattr__(self, name: str) -> Any:
         """
@@ -689,13 +691,34 @@ class UFOConfig:
         return self._raw.copy()
 
     @classmethod
+    def sentry_settings(cls, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Build the Linux Sentry configuration without inheriting planning prompts."""
+        app = data.get("APP_AGENT", {})
+        settings = {
+            key: value for key, value in app.items()
+            if key.startswith(("API_", "AAD_")) or key in ("VISUAL_MODE", "REASONING_MODEL", "USE_RESPONSES")
+        }
+        settings.update(ENABLED=False, PROMPT="ufo/prompts/sentry.yaml",
+                        PLAYBOOK_PATH="data/sentry/playbook.json", PLAYBOOK_TOP_K=3)
+        settings.update(data.get("SENTRY_AGENT", {}))
+        root = Path(__file__).resolve().parents[1]
+        for key in ("PROMPT", "PLAYBOOK_PATH"):
+            settings[key] = str(root / settings[key])
+        return settings
+
+    @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "UFOConfig":
         """Create UFOConfig from merged configuration dictionary"""
+        from config.config_loader import ConfigLoader
+
+        data = {**data, "SENTRY_AGENT": cls.sentry_settings(data)}
+        ConfigLoader._update_api_base(data, "SENTRY_AGENT")
         return cls(
             host_agent=AgentConfig.from_dict(data.get("HOST_AGENT", {})),
             app_agent=AgentConfig.from_dict(data.get("APP_AGENT", {})),
             backup_agent=AgentConfig.from_dict(data.get("BACKUP_AGENT", {})),
             evaluation_agent=AgentConfig.from_dict(data.get("EVALUATION_AGENT", {})),
+            sentry_agent=AgentConfig.from_dict(data["SENTRY_AGENT"]),
             operator=AgentConfig.from_dict(data.get("OPERATOR", {})),
             rag=RAGConfig.from_dict(data),
             system=SystemConfig.from_dict(data),

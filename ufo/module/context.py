@@ -65,6 +65,7 @@ class ContextNames(Enum):
     )
 
     TOOL_INFO = "TOOL_INFO"  # The information of the tools
+    SENTRY_STATE = "SENTRY_STATE"  # Linux Sentry state for the current request
 
     # Constellation-specific context names
     DEVICE_INFO = "DEVICE_INFO"  # List of device information
@@ -104,6 +105,7 @@ class ContextNames(Enum):
             or self == ContextNames.ROUND_COST
             or self == ContextNames.ROUND_SUBTASK_AMOUNT
             or self == ContextNames.TOOL_INFO
+            or self == ContextNames.SENTRY_STATE
         ):
             return {}
         elif (
@@ -169,6 +171,7 @@ class ContextNames(Enum):
             or self == ContextNames.CURRENT_ROUND_SUBTASK_AMOUNT
             or self == ContextNames.STRUCTURAL_LOGS
             or self == ContextNames.TOOL_INFO
+            or self == ContextNames.SENTRY_STATE
         ):
             return dict
         elif (

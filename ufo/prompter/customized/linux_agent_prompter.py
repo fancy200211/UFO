@@ -81,6 +81,7 @@ class LinuxAgentPrompter(AppAgentPrompter):
         screenshot_url: str = None,
         annotated_screenshot_url: str = None,
         desktop_observation: Dict[str, Any] = None,
+        sentry_guidance: str = None,
     ) -> List[Dict[str, Any]]:
         """
         Construct the prompt for LLMs.
@@ -105,6 +106,8 @@ class LinuxAgentPrompter(AppAgentPrompter):
                 ])
         if desktop_observation:
             user_content.append({"type": "text", "text": "Current desktop observation:\n" + json.dumps(desktop_observation, ensure_ascii=False)})
+        if sentry_guidance:
+            user_content.append({"type": "text", "text": sentry_guidance})
 
         user_content.append(
             {

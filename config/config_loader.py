@@ -479,7 +479,8 @@ class ConfigLoader:
         yaml_config = self._load_with_fallback("ufo", env)
         config_data.update(yaml_config)
 
-        # Apply legacy API base transformations
+        # Inherit the original endpoint before APP_AGENT expands an Azure deployment URL.
+        config_data["SENTRY_AGENT"] = UFOConfig.sentry_settings(config_data)
         self._apply_legacy_transforms(config_data)
 
         # Create typed config with dynamic fields
@@ -520,6 +521,7 @@ class ConfigLoader:
             "APP_AGENT",
             "BACKUP_AGENT",
             "EVALUATION_AGENT",
+            "SENTRY_AGENT",
             "CONSTELLATION_AGENT",
         ]:
             if agent_key in config:

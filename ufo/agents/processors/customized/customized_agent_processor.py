@@ -13,6 +13,7 @@ This module implements the architecture for Customized Agent processing, providi
 """
 
 from typing import TYPE_CHECKING
+from config.config_loader import get_ufo_config
 from ufo.agents.processors.app_agent_processor import AppAgentProcessor
 from ufo.agents.processors.context.processing_context import (
     ProcessingContext,
@@ -30,6 +31,7 @@ from ufo.agents.processors.strategies.linux_agent_strategy import (
     LinuxDesktopCollectionStrategy,
     LinuxActionExecutionStrategy,
     LinuxLLMInteractionStrategy,
+    LinuxMemoryUpdateStrategy,
     LinuxLoggingMiddleware,
 )
 from ufo.agents.processors.strategies.mobile_agent_strategy import (
@@ -101,20 +103,26 @@ class LinuxAgentProcessor(CustomizedProcessor):
 
     def _setup_strategies(self) -> None:
 
-        self.strategies[ProcessingPhase.DATA_COLLECTION] = LinuxDesktopCollectionStrategy(fail_fast=False)
+        enabled = get_ufo_config().sentry_agent.enabled
+        self.strategies[ProcessingPhase.DATA_COLLECTION] = LinuxDesktopCollectionStrategy(
+            fail_fast=False, sentry_enabled=enabled
+        )
 
         self.strategies[ProcessingPhase.LLM_INTERACTION] = LinuxLLMInteractionStrategy(
-            fail_fast=True
+            fail_fast=True, sentry_enabled=enabled
         )
 
         self.strategies[ProcessingPhase.ACTION_EXECUTION] = (
-            LinuxActionExecutionStrategy(fail_fast=False)
+            LinuxActionExecutionStrategy(fail_fast=False, sentry_enabled=enabled)
         )
+        if enabled:
+            from ufo.agents.processors.strategies.sentry_evaluation_strategy import SentryEvaluationStrategy
+
+            self.strategies[ProcessingPhase.SENTRY_EVALUATION] = SentryEvaluationStrategy()
 
         # Memory update strategy
-        self.strategies[ProcessingPhase.MEMORY_UPDATE] = AppMemoryUpdateStrategy(
-            fail_fast=False  # Memory update failures shouldn't stop the process
-        )
+        memory_strategy = LinuxMemoryUpdateStrategy if enabled else AppMemoryUpdateStrategy
+        self.strategies[ProcessingPhase.MEMORY_UPDATE] = memory_strategy(fail_fast=False)
 
     def _setup_middleware(self) -> None:
         """Setup middleware pipeline for App Agent."""

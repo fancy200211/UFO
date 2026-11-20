@@ -30,6 +30,7 @@ class ProcessingPhase(Enum):
     DATA_COLLECTION = "data_collection"
     LLM_INTERACTION = "llm_interaction"
     ACTION_EXECUTION = "action_execution"
+    SENTRY_EVALUATION = "sentry_evaluation"
     MEMORY_UPDATE = "memory_update"
     CLEANUP = "cleanup"
 

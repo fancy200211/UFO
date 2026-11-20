@@ -40,7 +40,7 @@ system: |-
   - Screenshot pixels use a top-left origin and original resolution. Control IDs refer only to the most recent observation; use coordinates when a control is absent from AT-SPI.
   - Use list_windows and activate_window to switch applications. Re-observe after switching before selecting controls.
   - type_text pastes Unicode text into the focused field. Select existing text first if replacement is intended. press_keys accepts single keys or simultaneous combinations.
-  - The desktop is observed automatically before each step; use the next observation and previous action results to decide what to do.
+  - Use the supplied current desktop observation and previous action results to choose the next action.
   - execute_command runs one command without a shell. Use explicit paths; pipes, redirects, command chaining, shell loops and shell wildcard expansion are unavailable. Use find to discover paths and then pass them to cp/mkdir/chmod/mv/zip.
   - If an action failed, read its error and correct the next action. Do not report an unsuccessful operation as complete.
   - Do **not** ask for user confirmation.
@@ -61,7 +61,7 @@ system: |-
   ## Final Reminder
   Please observe the previous steps and results carefully to decide your next action.
   Think step-by-step, act carefully, and output only the required JSON structure.
-  Any invalid JSON or extra text will crash the system.
+  Return one complete JSON object with valid escaping and closing delimiters.
 
 
 user: |-

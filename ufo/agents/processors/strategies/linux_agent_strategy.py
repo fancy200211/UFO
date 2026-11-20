@@ -1,3 +1,4 @@
+import asyncio
 import json
 from pathlib import Path
 import traceback
@@ -18,24 +19,32 @@ from ufo.agents.processors.schemas.actions import (
 from ufo.agents.processors.strategies.app_agent_processing_strategy import (
     AppActionExecutionStrategy,
     AppLLMInteractionStrategy,
+    AppMemoryUpdateStrategy,
 )
+from ufo.agents.processors.strategies.sentry_hard_guard import SentryHardGuard
 from aip.messages import Command, Result, ResultStatus
 from ufo import utils
 from ufo.agents.processors.strategies.processing_strategy import BaseProcessingStrategy
-from ufo.llm.response_schema import AppAgentResponse
+from ufo.agents.processors.schemas.response_schema import AppAgentResponse
+from ufo.llm import AgentType
 from ufo.module.context import ContextNames
+from ufo.agents.processors.schemas.sentry_schema import task_state
 
 if TYPE_CHECKING:
     from ufo.agents.agent.customized_agent import LinuxAgent
 
 
-@depends_on("log_path", "session_step")
-@provides("clean_screenshot_path", "annotated_screenshot_path", "clean_screenshot_url", "annotated_screenshot_url", "desktop_observation")
-class LinuxDesktopCollectionStrategy(BaseProcessingStrategy):
-    """Collect and persist one observation before each Linux model call."""
-
-    async def execute(self, agent, context):
-        try:
+async def collect_linux_observation(context, logger, *, cached=None, post_action=False):
+    """Capture one batch or materialize the cached batch under the planning step's log names."""
+    step = context.get("session_step", 0)
+    try:
+        if cached is not None:
+            if not cached["clean_screenshot_url"]:
+                return cached.copy()
+            clean_url = cached["clean_screenshot_url"]
+            annotated_url = cached["annotated_screenshot_url"]
+            metadata = cached["desktop_observation"]
+        else:
             results = await context.global_context.command_dispatcher.execute_commands([
                 Command(tool_name="get_desktop_observation", parameters={}, tool_type="data_collection")
             ])
@@ -44,28 +53,47 @@ class LinuxDesktopCollectionStrategy(BaseProcessingStrategy):
             observation = results[0].result
             if not isinstance(observation, dict) or not observation.get("screenshot_url"):
                 raise ValueError("Desktop observation has no screenshot")
-            directory = Path(context.get("log_path"))
-            directory.mkdir(parents=True, exist_ok=True)
-            prefix = directory / f"action_step{context.get('session_step', 0)}"
-            clean_path, annotated_path = str(prefix) + ".png", str(prefix) + "_annotated.png"
-            utils.save_image_string(observation["screenshot_url"], clean_path)
-            utils.save_image_string(observation["annotated_screenshot_url"], annotated_path)
+            clean_url = observation["screenshot_url"]
+            annotated_url = observation["annotated_screenshot_url"]
             metadata = {k: v for k, v in observation.items() if not k.endswith("screenshot_url")}
-            Path(str(prefix) + "_ui.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
-            return ProcessingResult(success=True, phase=ProcessingPhase.DATA_COLLECTION, data={
+        directory = Path(context.get("log_path"))
+        directory.mkdir(parents=True, exist_ok=True)
+        suffix = "_post" if post_action else ""
+        prefix = directory / f"action_step{step}{suffix}"
+        clean_path, annotated_path = str(prefix) + ".png", str(prefix) + "_annotated.png"
+        utils.save_image_string(clean_url, clean_path)
+        utils.save_image_string(annotated_url, annotated_path)
+        Path(str(prefix) + "_ui.json").write_text(
+            json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        return {"step_id": cached["step_id"] if cached is not None else step,
                 "clean_screenshot_path": clean_path, "annotated_screenshot_path": annotated_path,
-                "clean_screenshot_url": observation["screenshot_url"],
-                "annotated_screenshot_url": observation["annotated_screenshot_url"],
-                "desktop_observation": metadata,
-            })
-        except Exception as exc:
-            # CLI remains usable if observation fails; never reuse an old screenshot.
-            self.logger.warning("Linux desktop observation failed: %s", exc)
-            return ProcessingResult(success=True, phase=ProcessingPhase.DATA_COLLECTION, data={
-                "clean_screenshot_path": "", "annotated_screenshot_path": "",
+                "clean_screenshot_url": clean_url, "annotated_screenshot_url": annotated_url,
+                "desktop_observation": metadata}
+    except Exception as exc:
+        logger.warning("Linux desktop observation failed: %s", exc)
+        return {"step_id": step, "clean_screenshot_path": "", "annotated_screenshot_path": "",
                 "clean_screenshot_url": None, "annotated_screenshot_url": None,
-                "desktop_observation": {"ui_tree": [], "controls": [], "warnings": [str(exc)]},
-            })
+                "desktop_observation": {"ui_tree": [], "controls": [], "warnings": [str(exc)]}}
+
+
+@depends_on("log_path", "session_step")
+@provides("clean_screenshot_path", "annotated_screenshot_path", "clean_screenshot_url", "annotated_screenshot_url", "desktop_observation")
+class LinuxDesktopCollectionStrategy(BaseProcessingStrategy):
+    """Provide one consistent observation to the planner and its normal memory log."""
+
+    def __init__(self, fail_fast=True, *, sentry_enabled=False):
+        super().__init__(fail_fast=fail_fast)
+        self.sentry_enabled = sentry_enabled
+
+    async def execute(self, agent, context):
+        state = task_state(context.global_context) if self.sentry_enabled else None
+        cached = state["latest_observation"] if state is not None else None
+        batch = await collect_linux_observation(context, self.logger, cached=cached)
+        if state is not None and cached is None:
+            state["latest_observation"] = batch
+        return ProcessingResult(success=True, phase=ProcessingPhase.DATA_COLLECTION,
+                                data={k: v for k, v in batch.items() if k != "step_id"})
 
 
 @depends_on("request")
@@ -89,12 +117,13 @@ class LinuxLLMInteractionStrategy(AppLLMInteractionStrategy):
     - Response parsing and validation
     """
 
-    def __init__(self, fail_fast: bool = True) -> None:
+    def __init__(self, fail_fast: bool = True, *, sentry_enabled: bool = False) -> None:
         """
         Initialize App Agent LLM interaction strategy.
         :param fail_fast: Whether to raise exceptions immediately on errors
         """
         super().__init__(fail_fast=fail_fast)
+        self.sentry_enabled = sentry_enabled
 
     async def execute(
         self, agent: "LinuxAgent", context: ProcessingContext
@@ -116,6 +145,8 @@ class LinuxLLMInteractionStrategy(AppLLMInteractionStrategy):
             if not agent.blackboard.is_empty():
                 blackboard_prompt = agent.blackboard.blackboard_to_prompt()
 
+            state = task_state(context.global_context) if self.sentry_enabled else None
+            guidance = state["pending_guidance"] if state is not None else None
             prompt_message = agent.message_constructor(
                 dynamic_examples=[],
                 dynamic_knowledge="",
@@ -126,20 +157,28 @@ class LinuxLLMInteractionStrategy(AppLLMInteractionStrategy):
                 screenshot_url=context.get_local("clean_screenshot_url"),
                 annotated_screenshot_url=context.get_local("annotated_screenshot_url"),
                 desktop_observation=context.get_local("desktop_observation", {}),
+                **({"sentry_guidance": guidance["text"]} if guidance else {}),
             )
 
             # Get LLM response
             self.logger.info("Getting LLM response for Linux Agent")
-            response_text, llm_cost = await self._get_llm_response(
-                agent, prompt_message
-            )
-
-            # Parse and validate response
-            self.logger.info("Parsing Linux Agent response")
-            parsed_response = self._parse_app_response(agent, response_text)
-
-            # Extract structured data
-            structured_data = parsed_response.model_dump()
+            if self.sentry_enabled:
+                if guidance:
+                    state["pending_guidance"] = None
+                # The planner gets exactly one response per step. Keep returned cost even on parse errors.
+                response_text, llm_cost = await asyncio.to_thread(
+                    agent.get_response, prompt_message, AgentType.APP, True
+                )
+                parsed_response, error = SentryHardGuard.parse(response_text)
+                if error is not None:
+                    return ProcessingResult(success=True, phase=ProcessingPhase.LLM_INTERACTION, data={
+                        "response_text": response_text, "llm_cost": llm_cost, "prompt_message": prompt_message,
+                        "parsed_response": None, "sentry_hard_failure": error,
+                    })
+                agent.print_response(parsed_response, print_action=False)
+            else:
+                response_text, llm_cost = await self._get_llm_response(agent, prompt_message)
+                parsed_response = self._parse_app_response(agent, response_text)
 
             return ProcessingResult(
                 success=True,
@@ -148,7 +187,7 @@ class LinuxLLMInteractionStrategy(AppLLMInteractionStrategy):
                     "response_text": response_text,
                     "llm_cost": llm_cost,
                     "prompt_message": prompt_message,
-                    **structured_data,
+                    **parsed_response.model_dump(),
                 },
                 phase=ProcessingPhase.LLM_INTERACTION,
             )
@@ -168,12 +207,13 @@ class LinuxActionExecutionStrategy(AppActionExecutionStrategy):
     - Result capturing and error handling
     """
 
-    def __init__(self, fail_fast: bool = True) -> None:
+    def __init__(self, fail_fast: bool = True, *, sentry_enabled: bool = False) -> None:
         """
         Initialize Linux action execution strategy.
         :param fail_fast: Whether to raise exceptions immediately on errors
         """
         super().__init__(fail_fast=fail_fast)
+        self.sentry_enabled = sentry_enabled
 
     async def execute(
         self, agent: "LinuxAgent", context: ProcessingContext
@@ -188,6 +228,19 @@ class LinuxActionExecutionStrategy(AppActionExecutionStrategy):
             # Step 1: Extract context variables
             parsed_response: AppAgentResponse = context.get_local("parsed_response")
             command_dispatcher = context.global_context.command_dispatcher
+            guard = None
+            if self.sentry_enabled:
+                failure = context.get_local("sentry_hard_failure")
+                if failure is not None:
+                    return self._hard_failure_result(context, failure)
+                guard = SentryHardGuard.for_context(agent, context)
+                failure = guard.check_actions(parsed_response)
+                if failure is not None:
+                    proposed = parsed_response.action
+                    withheld = proposed if isinstance(proposed, list) else [proposed]
+                    for act in withheld:
+                        act.result = Result(status=ResultStatus.SKIPPED, error="Action batch was not executed.")
+                    return self._hard_failure_result(context, failure, ListActionCommandInfo(withheld))
 
             if not parsed_response:
                 return ProcessingResult(
@@ -210,6 +263,10 @@ class LinuxActionExecutionStrategy(AppActionExecutionStrategy):
             # Print action info
             action_info = ListActionCommandInfo(actions)
             action_info.color_print()
+            if guard is not None:
+                failure = guard.check_results(action_info)
+                if failure is not None:
+                    return self._hard_failure_result(context, failure, action_info, execution_results)
 
             # Create control log
             control_log = action_info.get_target_info()
@@ -239,6 +296,17 @@ class LinuxActionExecutionStrategy(AppActionExecutionStrategy):
             self.logger.error(error_msg)
             return self.handle_error(e, ProcessingPhase.ACTION_EXECUTION, context)
 
+    @staticmethod
+    def _hard_failure_result(context, failure, action_info=None, execution_results=None):
+        parsed = context.get_local("parsed_response")
+        context.global_context.set(ContextNames.ROUND_RESULT, "")
+        return ProcessingResult(success=True, phase=ProcessingPhase.ACTION_EXECUTION, data={
+            "sentry_hard_failure": failure, "status": "CONTINUE", "result": None,
+            "parsed_response": parsed.model_copy(update={"result": None}) if parsed is not None else None,
+            "execution_result": execution_results or [], "action_info": action_info,
+            "control_log": action_info.get_target_info() if action_info else [],
+        })
+
     def _create_action_info(
         self,
         actions: ActionCommandInfo | List[ActionCommandInfo],
@@ -266,6 +334,17 @@ class LinuxActionExecutionStrategy(AppActionExecutionStrategy):
                 result.error = str(payload.get("error") or payload.get("stderr") or f"Command exited with {payload.get('exit_code')}")
             action.result = result
         return actions
+
+
+@depends_on("session_step")
+@provides("additional_memory", "memory_item", "updated_blackboard")
+class LinuxMemoryUpdateStrategy(AppMemoryUpdateStrategy):
+    async def execute(self, agent, context):
+        if context.get_local("parsed_response") is None:
+            return ProcessingResult(success=True, phase=ProcessingPhase.MEMORY_UPDATE, data={
+                "additional_memory": None, "memory_item": None, "updated_blackboard": False,
+            })
+        return await super().execute(agent, context)
 
 
 class LinuxLoggingMiddleware(AppAgentLoggingMiddleware):
