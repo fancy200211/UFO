@@ -5,6 +5,7 @@
 HOST_AGENT:
   VISUAL_MODE: True  # Whether to use the visual mode
   REASONING_MODEL: False  # Whether the model is reasoning model. For OpenAI o1, o3, o4-mini, this field must be set to True.
+  JSON_SCHEMA: False  # Whether to probe and use OpenAI Structured JSON Output
   API_TYPE: "openai"  # The API type: "openai" for OpenAI API, "aoai" for Azure OpenAI, "azure_ad" for Azure AD auth
   API_BASE: "https://api.openai.com/v1/chat/completions"  # The API endpoint
   API_KEY: "sk-YOUR_KEY_HERE"  # The OpenAI API key, begin with sk-
@@ -33,6 +34,7 @@ HOST_AGENT:
 APP_AGENT:
   VISUAL_MODE: True  # Whether to use the visual mode
   REASONING_MODEL: False  # Whether the model is reasoning model. For OpenAI o1, o3, o4-mini, this field must be set to True.
+  JSON_SCHEMA: False  # Whether to probe and use OpenAI Structured JSON Output
   API_TYPE: "openai"  # The API type: "openai" for OpenAI API, "aoai" for Azure OpenAI, "azure_ad" for Azure AD auth
   API_BASE: "https://api.openai.com/v1/chat/completions"  # The API endpoint
   API_KEY: "sk-YOUR_KEY_HERE"  # The OpenAI API key, begin with sk-
@@ -68,6 +70,7 @@ SENTRY_AGENT:
 
 BACKUP_AGENT:
   VISUAL_MODE: True  # Whether to use the visual mode
+  JSON_SCHEMA: False  # Whether to probe and use OpenAI Structured JSON Output
   API_TYPE: "openai"  # The API type: "openai" for OpenAI API, "aoai" for Azure OpenAI
   API_BASE: "https://api.openai.com/v1/chat/completions"  # The API endpoint
   API_KEY: "sk-YOUR_KEY_HERE"  # The OpenAI API key, begin with sk-
@@ -92,6 +95,7 @@ BACKUP_AGENT:
 EVALUATION_AGENT:
   VISUAL_MODE: True  # Whether to use the visual mode
   REASONING_MODEL: False  # Whether the model is reasoning model. For OpenAI o1, o3, o4-mini, this field must be set to True.
+  JSON_SCHEMA: False  # Whether to probe and use OpenAI Structured JSON Output
   API_TYPE: "openai"  # The API type: "openai" for OpenAI API, "aoai" for Azure OpenAI
   API_BASE: "https://api.openai.com/v1/chat/completions"  # The API endpoint
   API_KEY: "sk-YOUR_KEY_HERE"  # The OpenAI API key, begin with sk-

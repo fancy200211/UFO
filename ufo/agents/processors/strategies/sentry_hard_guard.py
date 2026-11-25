@@ -5,7 +5,8 @@ import logging
 from typing import Annotated, Any, Literal
 
 from jsonschema.validators import validator_for
-from pydantic import BaseModel, Field, ValidationError, model_validator
+from pydantic import BaseModel, Field, ValidationError
+from pydantic.json_schema import SkipJsonSchema
 
 from aip.messages import MCPToolInfo, ResultStatus
 from ufo.agents.processors.schemas.response_schema import AppAgentResponse
@@ -29,14 +30,8 @@ class LinuxPlanningResponse(BaseModel):
     thought: str
     action: PlanningAction | Annotated[list[PlanningAction], Field(min_length=1)]
     plan: list[str]
-    result: str | None = Field(default=None, description="Nonblank task result required for FINISH or FAIL.")
-
-    @model_validator(mode="after")
-    def require_terminal_result(self):
-        actions = self.action if isinstance(self.action, list) else [self.action]
-        if any(a.status in ("FINISH", "FAIL") for a in actions) and not (self.result or "").strip():
-            raise ValueError("FINISH and FAIL require a nonblank textual result")
-        return self
+    # Accept text from older planners without advertising an output field for it.
+    result: SkipJsonSchema[str | None] = None
 
 
 def _excerpt(value):
@@ -59,12 +54,44 @@ class SentryHardGuard:
         return cls(registry.get(agent.name, []), context.get_local("desktop_observation", {}))
 
     @staticmethod
-    def parse(raw: str) -> tuple[AppAgentResponse | None, HardFailure | None]:
+    def _invalid_json_detail(
+        raw: str, exc: json.JSONDecodeError, finish_reason: str | None = None
+    ) -> str:
+        if finish_reason == "length":
+            return (
+                "Output truncated at max_tokens (finish_reason=length). "
+                "Shorten reasoning and text fields, and return one complete JSON object."
+            )
+        stripped = raw.strip()
+        if not stripped:
+            suffix = f" (finish_reason={finish_reason})" if finish_reason else ""
+            return f"Empty response{suffix}. Return one valid JSON object."
+        if "```" in raw or (not stripped.startswith("{") and "{" in stripped):
+            return (
+                "Markdown fence or extra prose detected. "
+                "Return only one raw JSON object with no code block or surrounding text."
+            )
+        if exc.msg == "Extra data":
+            return (
+                f"Multiple JSON objects or trailing text ({exc}). "
+                "Return exactly one JSON object."
+            )
+        return (
+            f"Malformed JSON syntax ({exc}). "
+            "Fix quotes, backslash escaping, commas, and closing delimiters."
+        )
+
+    @staticmethod
+    def parse(
+        raw: str | None, *, finish_reason: str | None = None
+    ) -> tuple[AppAgentResponse | None, HardFailure | None]:
+        text = "" if raw is None else raw
         try:
-            data = json.loads(raw)
+            data = json.loads(text)
         except json.JSONDecodeError as exc:
             start = max(0, exc.pos - EXCERPT_LIMIT // 2)
-            return None, _failure("invalid_json", str(exc), raw[start:start + EXCERPT_LIMIT])
+            detail = SentryHardGuard._invalid_json_detail(text, exc, finish_reason)
+            return None, _failure("invalid_json", detail, text[start:start + EXCERPT_LIMIT])
         except (TypeError, ValueError, RecursionError) as exc:
             return None, _failure("invalid_json", str(exc), str(raw))
         try:
@@ -77,7 +104,7 @@ class SentryHardGuard:
             location = ".".join(map(str, entry["loc"])) or "response"
             value = entry["input"]
             if isinstance(value, dict):
-                value = {"fields": list(value)} if entry["type"] == "missing" else value.get("result", list(value))
+                value = {"fields": list(value)}
             return None, _failure("invalid_response", f"{location}: {entry['msg']}", value)
 
     def check_actions(self, parsed):
@@ -135,13 +162,18 @@ class SentryHardGuard:
             return True
         if action.function == "click_control":
             target = action.arguments.get("control_id")
-            return error.endswith(f"Unknown control {target}; collect a fresh desktop observation")
+            return error.endswith((
+                f"Unknown control {target}; collect a fresh desktop observation",
+                "ValueError: Unknown control; collect a fresh desktop observation",
+            ))
         if action.function == "press_keys":
             return error.endswith("Provide PyAutoGUI key names, e.g. ['enter'] or ['ctrl', 's']")
         if action.function == "execute_command":
-            return error == "Command blocked by security policy. Only allow-listed commands may be executed." or (
-                error == "Malformed command." or error.startswith("Invalid working directory: ")
-            )
+            return error in {
+                "Command blocked by security policy. Only allow-listed commands may be executed.",
+                "Command blocked by UFO security policy",
+                "Malformed command.",
+            } or error.startswith("Invalid working directory: ")
         return False
 
     def required_format(self, parsed):

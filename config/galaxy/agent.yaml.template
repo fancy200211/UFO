@@ -2,6 +2,7 @@
 
 CONSTELLATION_AGENT:
   REASONING_MODEL: False
+  JSON_SCHEMA: False  # Whether to probe and use OpenAI Structured JSON Output
   API_TYPE: "openai"  # The API type: "openai" for OpenAI API, "aoai" for Azure OpenAI, "azure_ad" for Azure AD auth
   API_BASE: "https://api.openai.com/v1/chat/completions"  # The API endpoint
   API_KEY: "YOUR_KEY"

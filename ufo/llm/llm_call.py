@@ -2,9 +2,10 @@
 # Licensed under the MIT License.
 
 import logging
+import threading
 import time
 from ufo.llm import AgentType
-from typing import Tuple
+from typing import Optional, Tuple
 
 from .base import BaseService
 from .config_helper import get_agent_config
@@ -12,6 +13,19 @@ from config.config_loader import get_ufo_config
 from ufo.utils.latency import current_tracker, incr_llm, set_llm_meta
 
 logger = logging.getLogger(__name__)
+_thread_meta = threading.local()
+
+
+def set_last_finish_reason(reason: Optional[str]) -> None:
+    """Record the finish_reason of the most recent LLM call on this thread."""
+    _thread_meta.finish_reason = reason
+
+
+def pop_last_finish_reason() -> Optional[str]:
+    """Return and clear the finish_reason recorded on this thread."""
+    reason = getattr(_thread_meta, "finish_reason", None)
+    _thread_meta.finish_reason = None
+    return reason
 
 
 def get_completion(
@@ -91,6 +105,7 @@ def get_completions(
         api_type = configs[agent_type]["API_TYPE"]
         api_model = configs[agent_type]["API_MODEL"]
 
+    set_last_finish_reason(None)
     try:
         api_type_lower = api_type.lower()
         tracker = current_tracker()

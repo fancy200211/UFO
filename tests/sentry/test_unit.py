@@ -125,13 +125,14 @@ async def test_ut_1_2_02_cache_replaces_entire_batch(rounds):
     ({k: v for k, v in plan().items() if k != "plan"}, "invalid_response"),
     (plan(plan=[3]), "invalid_response"), (plan([]), "invalid_response"),
     (plan({"function": "execute_command", "status": "CONTINUE"}), "invalid_response"),
-    (plan(action(status="PENDING")), "invalid_response"), (plan(action("", {}, "FINISH")), "invalid_response"),
-    (terminal("FAIL", "  "), "invalid_response"), (terminal(result=42), "invalid_response"),
+    (plan(action(status="PENDING")), "invalid_response"), (terminal(result=42), "invalid_response"),
     (plan(action("unknown", {})), "invalid_tool_call"), (plan(action(arguments={})), "invalid_tool_call"),
     (plan(action(arguments={"command": "pwd", "timeout": True})), "invalid_tool_call"),
     (plan(action("press_keys", {"keys": [7]})), "invalid_tool_call"),
     (plan(action("click_control", {"control_id": "99"})), "invalid_target"),
-    (terminal(), None), (terminal("FAIL", "Cannot open file"), None),
+    (terminal(), None), (terminal("FAIL"), None), (terminal("FAIL", result="  "), None),
+    (terminal("FAIL", result="Cannot open file"), None),
+    (plan([action(), action("", {}, "FINISH")]), None),
 ])
 def test_ut_1_3_01_four_hard_errors(value, expected):
     from ufo.agents.processors.strategies.sentry_hard_guard import SentryHardGuard
@@ -149,10 +150,24 @@ def test_ut_1_3_01_four_hard_errors(value, expected):
     assert failure.error_type == expected and failure.error_detail and failure.invalid_excerpt
     guidance = SentryPrompter(str(ROOT / "ufo/prompts/sentry.yaml")).hard_guidance(failure, guard.required_format(parsed))
     for part in (expected, failure.error_detail, failure.invalid_excerpt, "observation", "thought",
-                 "function", "arguments", "plan", "result", "FINISH"):
+                 "function", "arguments", "plan", "FINISH"):
         assert part in guidance
     if expected == "invalid_tool_call" and "unknown" not in raw:
         assert "properties" in guidance
+
+
+def test_ut_1_3_01_prompt_example_and_repair_schema_agree():
+    from ufo.agents.processors.strategies.sentry_hard_guard import SentryHardGuard
+
+    examples = yaml.safe_load((ROOT / "ufo/prompts/third_party/linux_agent_example.yaml").read_text())
+    response = examples["example5"]["Response"]
+    guard = SentryHardGuard([], {})
+    assert response["action"]["status"] == "FINISH" and "result" not in response
+    parsed, error = guard.parse(json.dumps(response))
+    assert error is None and parsed.result is None and guard.check_actions(parsed) is None
+    for candidate in (None, parsed):
+        schema = json.loads(guard.required_format(candidate))["response"]
+        assert set(schema["properties"]) == set(schema["required"]) == set(response)
 
 
 @pytest.mark.parametrize("actual", [
@@ -170,3 +185,28 @@ def test_ut_1_3_02_model_facing_schema_and_ordinary_failure(actual):
     assert error is None and guard.check_actions(parsed) is None
     parsed.action.result = actual
     assert guard.check_results(ListActionCommandInfo([parsed.action])) is None
+
+
+@pytest.mark.parametrize(("raw", "finish_reason", "expected_phrase"), [
+    ("", "length", "Output truncated at max_tokens (finish_reason=length)"),
+    (None, "length", "Output truncated at max_tokens (finish_reason=length)"),
+    ('{"observation": "cut off', "length", "Output truncated at max_tokens (finish_reason=length)"),
+    ("   ", None, "Empty response. Return one valid JSON object."),
+    ("", "content_filter", "Empty response (finish_reason=content_filter)."),
+    ('```json\n{"observation": "x"}\n```', "stop", "Markdown fence or extra prose detected."),
+    ('Sure, here is the response:\n{"observation": "x"}', "stop", "Markdown fence or extra prose detected."),
+    ('{"a": 1}{"b": 2}', "stop", "Multiple JSON objects or trailing text"),
+    ('{"observation": "bad \\escape"}', "stop", "Malformed JSON syntax"),
+])
+def test_ut_1_3_01_invalid_json_error_detail_branches(raw, finish_reason, expected_phrase):
+    from ufo.agents.processors.strategies.sentry_hard_guard import SentryHardGuard
+    from ufo.prompter.sentry_prompter import SentryPrompter
+
+    parsed, failure = SentryHardGuard.parse(raw, finish_reason=finish_reason)
+    assert parsed is None and failure is not None
+    assert failure.error_type == "invalid_json"
+    assert expected_phrase in failure.error_detail
+    guidance = SentryPrompter(str(ROOT / "ufo/prompts/sentry.yaml")).hard_guidance(
+        failure, SentryHardGuard([], {}).required_format(None)
+    )
+    assert expected_phrase in guidance

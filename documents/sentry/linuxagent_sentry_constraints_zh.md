@@ -17,9 +17,11 @@
 | 类型 | 检查范围 |
 |---|---|
 | `invalid_json` | 原始规划响应无法解码为 JSON |
-| `invalid_response` | 关键响应字段缺失、类型不正确、动作状态非法、终态缺少所需 result |
+| `invalid_response` | 必需响应字段缺失、类型不正确、动作状态非法或动作列表为空 |
 | `invalid_tool_call` | 工具未注册，或模型负责的必需参数缺失／类型非法 |
 | `invalid_target` | 当前控件可确定目标无效，或环境明确拒绝非法动作／目标 |
+
+LinuxAgent 的规划响应包含 `observation`、`thought`、`action` 和 `plan`。合法 FINISH 和 FAIL 均可省略顶层 `result`，纠错提示也只展示这四个字段。兼容旧响应中显式提供的文本结果。
 
 复用现有 JSON、Pydantic 和工具 schema；检查 action 非空、状态为 CONTINUE／FINISH／FAIL，允许 function 为空的合法 FINISH。客户端注入字段不当作模型缺参。有明确反馈的普通工具失败、非零退出码、连接和业务错误保留既有结果反馈，不扩展为硬故障。
 

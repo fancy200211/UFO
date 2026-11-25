@@ -87,6 +87,10 @@ async def test_it_1_3_01_malformed_response_recovery(rounds, invalid_count):
      Result(status="failure", error="Error calling tool 'click_control': Unknown control 1; collect a fresh desktop observation")),
     (plan(), "invalid_target", Result(status="success", result={"success": False,
      "error": "Command blocked by security policy. Only allow-listed commands may be executed."})),
+    (plan(action(arguments={"command": "pwd | sort"})), "invalid_target",
+     Result(status="success", result={"success": False, "error": "Command blocked by UFO security policy"})),
+    (plan(action("click_control", {"control_id": "1"})), "invalid_target",
+     Result(status="failure", error="Error calling tool 'click_control': ValueError: Unknown control; collect a fresh desktop observation")),
 ])
 @pytest.mark.asyncio
 async def test_it_1_3_02_guard_then_corrected_action(rounds, bad, kind, environment):
@@ -106,6 +110,22 @@ async def test_it_1_3_02_guard_then_corrected_action(rounds, bad, kind, environm
     assert kind in text_of(rounds.provider.requests("plan")[1])
 
 
+@pytest.mark.parametrize("status", ["FINISH", "FAIL"])
+@pytest.mark.asyncio
+async def test_it_1_3_01_recover_directly_to_terminal_without_result(rounds, status):
+    await rounds.run("invalid JSON")
+    ctx = await rounds.run(terminal(status))
+    assert not ctx.get_failed_phases() and ctx.get_local("status") == status
+    assert ctx.get_local("parsed_response").result is None
+    assert rounds.context.get(ContextNames.ROUND_RESULT) == ""
+    assert rounds.state()["active_hard"] is None and rounds.state()["pending_guidance"] is None
+    assert rounds.desktop.actions == [] and rounds.desktop.automatic == 3
+    requests = rounds.provider.requests("plan")
+    assert len(rounds.provider.calls) == len(requests) == 2
+    repair = text_of(requests[1]).split(HARD)[1]
+    assert '"result"' not in repair and '"plan"' in repair
+
+
 @pytest.mark.asyncio
 async def test_it_1_3_03_ordinary_failure_visible_next_round(rounds):
     rounds.desktop.results.append(Result(status="success", result={"success": False, "exit_code": 2,
@@ -116,5 +136,37 @@ async def test_it_1_3_03_ordinary_failure_visible_next_round(rounds):
     summary = rounds.state()["recent_steps"][0]["observation"]
     assert "No such file: invoice" in summary and "failure" in summary.lower() and "2" in summary
     await rounds.run(terminal())
+    assert rounds.context.get(ContextNames.ROUND_RESULT) == ""
     request = text_of(rounds.provider.requests("plan")[1])
     assert HARD not in request and "No such file: invoice" in request
+
+
+@pytest.mark.asyncio
+async def test_it_1_3_04_max_tokens_truncation_guidance_and_recovery(rounds, monkeypatch):
+    from types import SimpleNamespace
+    from ufo.llm.base import BaseService
+    from ufo.llm.llm_call import set_last_finish_reason
+
+    original_service = rounds.provider.service
+
+    def wrapped_service(api_type, agent_type, model_name):
+        svc = original_service(api_type, agent_type, model_name)
+
+        def complete(messages, n, stream=False):
+            result = svc.chat_completion(messages, n, stream=stream)
+            if len(rounds.provider.calls) == 1:
+                set_last_finish_reason("length")
+            return result
+
+        return SimpleNamespace(chat_completion=complete)
+
+    monkeypatch.setattr(BaseService, "get_service", staticmethod(wrapped_service))
+    ctx = await rounds.run('{"observation": "long output cut off')
+    assert not ctx.get_failed_phases() and ctx.get_local("status") == "CONTINUE"
+    active = rounds.state()["active_hard"]
+    assert active["error_type"] == "invalid_json"
+    assert "Output truncated at max_tokens (finish_reason=length)" in active["error_detail"]
+    await rounds.run(plan())
+    assert rounds.state()["active_hard"] is None and rounds.state()["pending_guidance"] is None
+    second_request = text_of(rounds.provider.requests("plan")[1])
+    assert "Output truncated at max_tokens (finish_reason=length)" in second_request

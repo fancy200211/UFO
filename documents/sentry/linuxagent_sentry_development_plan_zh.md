@@ -419,7 +419,7 @@ Required response format and relevant tool schema: {required_format}
 
 Continue the original task and return a complete LinuxAgent JSON response.
 Use valid fields, types, escaping, and closing delimiters. Keep descriptive text
-concise while preserving required task results. Return no Markdown or JSON fragments.
+concise. Return only the JSON object.
 Ground tool arguments and targets in the available tools and current observation.
 ```
 

@@ -27,6 +27,7 @@ from ufo import utils
 from ufo.agents.processors.strategies.processing_strategy import BaseProcessingStrategy
 from ufo.agents.processors.schemas.response_schema import AppAgentResponse
 from ufo.llm import AgentType
+from ufo.llm.llm_call import pop_last_finish_reason
 from ufo.module.context import ContextNames
 from ufo.agents.processors.schemas.sentry_schema import task_state
 
@@ -166,10 +167,15 @@ class LinuxLLMInteractionStrategy(AppLLMInteractionStrategy):
                 if guidance:
                     state["pending_guidance"] = None
                 # The planner gets exactly one response per step. Keep returned cost even on parse errors.
-                response_text, llm_cost = await asyncio.to_thread(
-                    agent.get_response, prompt_message, AgentType.APP, True
+                def _call_planner():
+                    pop_last_finish_reason()
+                    text, cost = agent.get_response(prompt_message, AgentType.APP, True)
+                    return text, cost, pop_last_finish_reason()
+
+                response_text, llm_cost, finish_reason = await asyncio.to_thread(_call_planner)
+                parsed_response, error = SentryHardGuard.parse(
+                    response_text, finish_reason=finish_reason
                 )
-                parsed_response, error = SentryHardGuard.parse(response_text)
                 if error is not None:
                     return ProcessingResult(success=True, phase=ProcessingPhase.LLM_INTERACTION, data={
                         "response_text": response_text, "llm_cost": llm_cost, "prompt_message": prompt_message,
@@ -278,6 +284,9 @@ class LinuxActionExecutionStrategy(AppActionExecutionStrategy):
             )
             if status != "FAIL" and any(a.result.status != ResultStatus.SUCCESS for a in actions):
                 status = "CONTINUE"
+            if guard is not None and status in ("FINISH", "FAIL") and not parsed_response.result:
+                # A four-field terminal response supersedes any earlier provisional result.
+                context.global_context.set(ContextNames.ROUND_RESULT, "")
 
             return ProcessingResult(
                 success=True,

@@ -35,8 +35,8 @@ def plan(actions=None, **overrides):
             "action": action() if actions is None else actions, "plan": [], **overrides}
 
 
-def terminal(status="FINISH", result="Complete result"):
-    return plan(action("", {}, status), result=result)
+def terminal(status="FINISH", **fields):
+    return plan(action("", {}, status), **fields)
 
 
 def tool(name, properties, required=()):

@@ -25,6 +25,7 @@ from ufo.llm.response_schema import (
     HostAgentResponse,
 )
 from ufo.llm import AgentType
+from ufo.llm.llm_call import set_last_finish_reason
 from ufo.utils.latency import add_llm_http, incr_llm
 
 logger = logging.getLogger(__name__)
@@ -147,10 +148,16 @@ class BaseOpenAIService(BaseService):
         self.max_retry = self.config["MAX_RETRY"]
         self.prices = self.config.get("PRICES", {})
         self.agent_type = agent_type
-        self.json_schema_enabled = False
+        self.json_schema_enabled = bool(self.config_llm.get("JSON_SCHEMA", False))
         self.logger = logging.getLogger(__name__)
         assert api_provider in ["openai", "aoai", "azure_ad"], "Invalid API Provider"
         self.use_responses = bool(self.config_llm.get("USE_RESPONSES", False))
+        raw_completion_timeout = self.config.get("COMPLETION_TIMEOUT")
+        self.completion_timeout: Optional[float] = (
+            float(raw_completion_timeout)
+            if raw_completion_timeout is not None and float(raw_completion_timeout) > 0
+            else None
+        )
 
         self.client: OpenAI = OpenAIService.get_openai_client(
             api_provider,
@@ -167,8 +174,8 @@ class BaseOpenAIService(BaseService):
 
         self.model = self.config_llm["API_MODEL"]
 
-        # Try to automatically fix some config errors (chat completions only)
-        if not self.use_responses:
+        # Probe Structured JSON Output support only when explicitly enabled
+        if not self.use_responses and self.json_schema_enabled:
             while True:
                 try:
                     self.client.beta.chat.completions.parse(
@@ -187,7 +194,7 @@ class BaseOpenAIService(BaseService):
                         )
                         self.config_llm["JSON_SCHEMA"] = False
                         self.json_schema_enabled = False
-                except (openai.NotFoundError, openai.AuthenticationError, openai.APIConnectionError, openai.APITimeoutError, openai.APIStatusError) as e:
+                except Exception as e:
                     self.logger.warning(
                         f"Startup probe for model {self.model} failed with {type(e).__name__}: {e}. "
                         f"Continuing without JSON schema validation."
@@ -259,10 +266,11 @@ class BaseOpenAIService(BaseService):
                 base_params.update(
                     {
                         "temperature": temperature,
-                        # "max_tokens": max_tokens,
                         "top_p": top_p,
                     }
                 )
+                if max_tokens is not None:
+                    base_params["max_tokens"] = max_tokens
 
             # Add streaming parameters if needed
             if stream:
@@ -273,25 +281,65 @@ class BaseOpenAIService(BaseService):
                     }
                 )
 
+            deadline: Optional[float] = None
+            if self.completion_timeout is not None:
+                deadline = time.monotonic() + self.completion_timeout
+                if "timeout" not in base_params:
+                    base_connect = float(self.config.get("TIMEOUT", 60))
+                    base_read = float(
+                        self.config.get("READ_TIMEOUT") or self.completion_timeout
+                    )
+                    base_params["timeout"] = httpx.Timeout(
+                        min(base_connect, self.completion_timeout),
+                        read=min(base_read, self.completion_timeout),
+                    )
+
             response = self.client.chat.completions.create(**base_params)
 
             if stream:
                 collected_content = [""]
                 usage = None
-
-                for chunk in response:
-                    if chunk.choices:
-                        delta = chunk.choices[0].delta
-                        if delta and delta.content:
-                            collected_content[0] += delta.content
-                    if getattr(chunk, "usage", None):
-                        # Providers attach usage to the final chunk, with or
-                        # without an empty choices list.
-                        usage = chunk.usage
+                finish_reason = None
+                try:
+                    for chunk in response:
+                        if deadline is not None and time.monotonic() > deadline:
+                            raise TimeoutError(
+                                f"OpenAI API streaming completion exceeded wall-clock "
+                                f"timeout of {self.completion_timeout}s"
+                            )
+                        if chunk.choices:
+                            choice = chunk.choices[0]
+                            delta = choice.delta
+                            if delta and delta.content:
+                                collected_content[0] += delta.content
+                            if getattr(choice, "finish_reason", None):
+                                finish_reason = choice.finish_reason
+                        if getattr(chunk, "usage", None):
+                            # Providers attach usage to the final chunk, with or
+                            # without an empty choices list.
+                            usage = chunk.usage
+                finally:
+                    close = getattr(response, "close", None)
+                    if callable(close):
+                        close()
+                set_last_finish_reason(finish_reason)
 
                 if usage is not None:
                     prompt_tokens = usage.prompt_tokens
                     completion_tokens = usage.completion_tokens
+                    details = getattr(usage, "completion_tokens_details", None)
+                    reasoning_tokens = (
+                        getattr(details, "reasoning_tokens", None)
+                        if details is not None
+                        else None
+                    )
+                    self.logger.warning(
+                        "[LATENCY] usage model=%s prompt_tokens=%s completion_tokens=%s reasoning_tokens=%s",
+                        self.model,
+                        prompt_tokens,
+                        completion_tokens,
+                        reasoning_tokens,
+                    )
                     cost = self.get_cost_estimator(
                         self.api_type,
                         self.model,
@@ -307,6 +355,19 @@ class BaseOpenAIService(BaseService):
                 usage = response.usage
                 prompt_tokens = usage.prompt_tokens
                 completion_tokens = usage.completion_tokens
+                details = getattr(usage, "completion_tokens_details", None)
+                reasoning_tokens = (
+                    getattr(details, "reasoning_tokens", None)
+                    if details is not None
+                    else None
+                )
+                self.logger.warning(
+                    "[LATENCY] usage model=%s prompt_tokens=%s completion_tokens=%s reasoning_tokens=%s",
+                    self.model,
+                    prompt_tokens,
+                    completion_tokens,
+                    reasoning_tokens,
+                )
 
                 cost = self.get_cost_estimator(
                     self.api_type,
@@ -316,6 +377,11 @@ class BaseOpenAIService(BaseService):
                     completion_tokens,
                 )
 
+                set_last_finish_reason(
+                    getattr(response.choices[0], "finish_reason", None)
+                    if response.choices
+                    else None
+                )
                 return [response.choices[0].message.content], cost
 
         except openai.APITimeoutError as e:
@@ -393,6 +459,17 @@ class BaseOpenAIService(BaseService):
                 raise
 
         response_dict = response.model_dump() if hasattr(response, "model_dump") else response
+        incomplete_reason = (
+            (response_dict.get("incomplete_details") or {}).get("reason")
+            if isinstance(response_dict, dict)
+            else None
+        )
+        if isinstance(response_dict, dict) and response_dict.get("status") == "incomplete" and incomplete_reason == "max_output_tokens":
+            set_last_finish_reason("length")
+        else:
+            set_last_finish_reason(
+                response_dict.get("status") if isinstance(response_dict, dict) else None
+            )
         content_text = self._extract_responses_text(response_dict)
 
         usage = response_dict.get("usage", {}) if isinstance(response_dict, dict) else {}

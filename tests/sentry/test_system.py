@@ -58,16 +58,17 @@ def system(lab, monkeypatch):
         for operation, script in (("plan", plans), ("detect", detect), ("verify", verify), ("summary", summary)):
             lab.provider.scripts[operation].extend(script)
         manager = SessionManager(platform_override="linux")
-        manager.sessions[session.id] = session
+        session_id = str(session.id)
+        manager.sessions[session_id] = session
         messages = []
         async def receive(_, message):
             messages.append(message)
         start, before = len(lab.provider.calls), len(history)
-        task = asyncio.create_task(manager._run_session_background(session.id, session, receive))
+        task = asyncio.create_task(manager._run_session_background(session_id, session, receive))
         if cancel:
-            manager._running_tasks[session.id] = task
+            manager._running_tasks[session_id] = task
             await asyncio.wait_for(desktop.waiting.wait(), 10)
-            assert await manager.cancel_task(session.id, reason="device_disconnected")
+            assert await manager.cancel_task(session_id, reason="device_disconnected")
         await task
         assert len(messages) == 1
         assert all(not queue for queue in lab.provider.scripts.values())
@@ -80,7 +81,7 @@ def system(lab, monkeypatch):
 
 def completed(run, request="Inspect the file"):
     assert run.out.status == TaskStatus.COMPLETED
-    assert run.out.result == [{"request": request, "result": "Complete result"}]
+    assert run.out.result == [{"request": request, "result": ""}]
     assert "SENTRY_STATE" not in run.out.model_dump_json()
 
 
@@ -164,7 +165,7 @@ async def test_st_04_consecutive_windows(system, lab, image_count, failure):
 @pytest.mark.asyncio
 async def test_st_05_finish_priority(system, lab, recovery_steps):
     if recovery_steps == "pseudo":
-        run = await system([plan(action("", {}, "FINISH")), terminal()])
+        run = await system([terminal(plan="invalid"), terminal()])
         assert HARD in text_of(run.prompts("plan")[1]) and run.states[0]["active_hard"]
     elif recovery_steps is None:
         run = await system([terminal()])
@@ -248,7 +249,7 @@ async def test_st_08_original_termination_paths(system, lab, monkeypatch, ending
         completed(run)
         assert run.ops == ["plan", "plan"] and run.desktop.automatic == 2
     elif ending == "fail":
-        run = await system([plan(), terminal("FAIL", "Failed normally")], detect=[fault()])
+        run = await system([plan(), terminal("FAIL", result="Failed normally")], detect=[fault()])
         assert run.out.status == TaskStatus.FAILED and run.out.result[0]["result"] == "Failed normally"
     elif ending == "step_limit":
         monkeypatch.setattr(get_ufo_config().system, "max_step", 2)

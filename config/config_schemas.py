@@ -696,7 +696,7 @@ class UFOConfig:
         app = data.get("APP_AGENT", {})
         settings = {
             key: value for key, value in app.items()
-            if key.startswith(("API_", "AAD_")) or key in ("VISUAL_MODE", "REASONING_MODEL", "USE_RESPONSES")
+            if key.startswith(("API_", "AAD_")) or key in ("VISUAL_MODE", "REASONING_MODEL", "USE_RESPONSES", "JSON_SCHEMA")
         }
         settings.update(ENABLED=False, PROMPT="ufo/prompts/sentry.yaml",
                         PLAYBOOK_PATH="data/sentry/playbook.json", PLAYBOOK_TOP_K=3)
