@@ -4,7 +4,7 @@
 MAX_TOKENS: 2000  # The max token limit for the response completion
 MAX_RETRY: 0  # Disable SDK retries; send each model request once
 TEMPERATURE: 0.0  # The temperature of the model: the lower the value, the more consistent
-TOP_P: 0.0  # The top_p of the model: the lower the value, the more conservative
+TOP_P: 0.7  # The top_p of the model: the lower the value, the more conservative
 TIMEOUT: 60  # Connection, write, and connection-pool timeout in seconds
 READ_TIMEOUT: 180  # Wait up to 180 seconds for response data
 USE_BACKUP_ENGINE: false  # Do not issue a backup model request after failure

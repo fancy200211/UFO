@@ -9,7 +9,6 @@ example1:
       arguments: {command: "cat /tmp/task/notes.txt"}
       status: CONTINUE
     plan: [Return the requested contents from stdout.]
-    result: ""
 example2:
   Request: Edit the currently open document and save it.
   Response:
@@ -20,7 +19,6 @@ example2:
       arguments: {control_id: "12"}
       status: CONTINUE
     plan: [Edit the text using type_text and press_keys., Save with Ctrl+S.]
-    result: ""
 example3:
   Request: Save the edited spreadsheet.
   Response:
@@ -31,7 +29,6 @@ example3:
       arguments: {keys: [ctrl, s]}
       status: CONTINUE
     plan: [Inspect any save dialog and confirm the saved result.]
-    result: ""
 example4:
   Request: Copy a file into a destination directory.
   Response:
@@ -42,7 +39,6 @@ example4:
       arguments: {command: "cp '/tmp/task/source/report.txt' '/tmp/task/destination/report.txt'"}
       status: CONTINUE
     plan: [Check the command result.]
-    result: ""
 example5:
   Request: Save the edited document.
   Response:
@@ -53,4 +49,3 @@ example5:
       arguments: {}
       status: FINISH
     plan: []
-    result: The requested changes were saved in the document.
