@@ -100,17 +100,18 @@ def test_ut_1_2_01_compact_step_limits_and_evidence():
 async def test_ut_1_2_02_cache_replaces_entire_batch(rounds):
     from ufo.agents.processors.strategies.sentry_evaluation_strategy import screenshot_ref
 
-    await rounds.run(plan())
+    normal = {"failure_type": "no_failure", "labels": [], "evidence": [], "diagnosis": "OK.", "advice": []}
+    await rounds.run(plan(), detect=normal)
     cache = rounds.state()["latest_observation"]
     ref = screenshot_ref(cache)
     assert ref == {"step_id": 0, "path": cache["clean_screenshot_path"]}
     first_bytes = Path(ref["path"]).read_bytes()
-    await rounds.run(plan())
+    await rounds.run(plan(), detect=normal)
     second = rounds.state()["latest_observation"]
     assert second["step_id"] == 1 and second["desktop_observation"]["controls"][0]["control_id"] == "3"
     assert Path(second["clean_screenshot_path"]).read_bytes() != first_bytes
     rounds.desktop.missing_images.add(4)
-    await rounds.run(plan())
+    await rounds.run(plan(), detect=normal)
     blank = rounds.state()["latest_observation"]
     assert screenshot_ref(blank) is None
     assert blank["clean_screenshot_url"] is blank["annotated_screenshot_url"] is None
@@ -210,3 +211,252 @@ def test_ut_1_3_01_invalid_json_error_detail_branches(raw, finish_reason, expect
         failure, SentryHardGuard([], {}).required_format(None)
     )
     assert expected_phrase in guidance
+
+
+@pytest.mark.parametrize(("kind", "payload", "valid"), [
+    ("detect", {"failure_type": "no_failure", "labels": [], "evidence": [], "diagnosis": "Making progress.", "advice": []}, True),
+    ("detect", {"failure_type": "progress_failure", "labels": ["repetition_or_looping"],
+                "evidence": [{"step_id": 2, "detail": "Repeated identical click."}],
+                "diagnosis": "Stuck clicking same button.", "advice": ["Try keyboard shortcut."]}, True),
+    ("detect", {"failure_type": "reasoning_grounding_failure", "labels": ["hallucination", "objective_drift"],
+                "evidence": [{"step_id": 4, "detail": "Claimed file saved despite error."}],
+                "diagnosis": "Ignored tool error.", "advice": ["Inspect actual stderr."]}, True),
+    ("detect", {"failure_type": "no_failure", "labels": ["repetition_or_looping"], "evidence": [], "diagnosis": "ok", "advice": []}, False),
+    ("detect", {"failure_type": "no_failure", "labels": [], "evidence": [{"step_id": 0, "detail": "x"}], "diagnosis": "ok", "advice": []}, False),
+    ("detect", {"failure_type": "no_failure", "labels": [], "evidence": [], "diagnosis": "ok", "advice": ["do x"]}, False),
+    ("detect", {"failure_type": "action_validity_failure", "labels": ["invalid_json"], "evidence": [], "diagnosis": "bad", "advice": ["fix"]}, False),
+    ("detect", {"failure_type": "progress_failure", "labels": ["hallucination"],
+                "evidence": [{"step_id": 1, "detail": "x"}], "diagnosis": "wrong label", "advice": ["fix"]}, False),
+    ("detect", {"failure_type": "progress_failure", "labels": ["unknown_label"],
+                "evidence": [{"step_id": 1, "detail": "x"}], "diagnosis": "bad label", "advice": ["fix"]}, False),
+    ("detect", {"failure_type": "progress_failure", "labels": [],
+                "evidence": [{"step_id": 1, "detail": "x"}], "diagnosis": "missing label", "advice": ["fix"]}, False),
+    ("detect", {"failure_type": "progress_failure", "labels": ["planning_stall"],
+                "evidence": [{"step_id": 1, "detail": "x"}], "diagnosis": "stalled", "advice": []}, False),
+    ("verify", {"recovery_status": "resolved", "evidence": [{"step_id": 6, "detail": "New view opened."}],
+                "diagnosis": "Loop ended.", "advice": []}, True),
+    ("verify", {"recovery_status": "unresolved", "evidence": [{"step_id": 6, "detail": "Still repeating."}],
+                "diagnosis": "Still looping.", "advice": ["Use menu instead."]}, True),
+    ("verify", {"recovery_status": "resolved", "evidence": [{"step_id": 6, "detail": "ok"}],
+                "diagnosis": "Done.", "advice": ["Extra advice forbidden"]}, False),
+    ("verify", {"recovery_status": "unresolved", "evidence": [{"step_id": 6, "detail": "still bad"}],
+                "diagnosis": "Still failing.", "advice": []}, False),
+    ("verify", {"recovery_status": "unverified", "evidence": [], "diagnosis": "err", "advice": []}, False),
+    ("verify", {"recovery_status": "incomplete", "evidence": [], "diagnosis": "stopped", "advice": []}, False),
+    ("verify", {"recovery_status": "resolved", "evidence": [{"step_id": "6", "detail": "wrong type"}],
+                "diagnosis": "Done.", "advice": []}, False),
+])
+def test_ut_2_1_01_detection_and_verification_schemas(kind, payload, valid):
+    from pydantic import ValidationError
+    from ufo.agents.processors.schemas.sentry_schema import DetectionResult, VerificationResult
+
+    model = DetectionResult if kind == "detect" else VerificationResult
+    if valid:
+        parsed = model.model_validate(payload, strict=True)
+        assert parsed.model_dump() == payload
+    else:
+        with pytest.raises(ValidationError):
+            model.model_validate(payload, strict=True)
+
+
+@pytest.mark.parametrize("image_mode", ["none", "trigger_only", "current_only", "both", "missing_file"])
+def test_ut_2_1_02_sentry_templates_braces_and_verify_images(tmp_path, image_mode):
+    import base64
+    from ufo.agents.processors.schemas.sentry_schema import HardFailure
+    from ufo.prompter.sentry_prompter import SentryPrompter
+    from conftest import HARD, SOFT, images_of, picture, text_of
+
+    prompter = SentryPrompter(str(ROOT / "ufo/prompts/sentry.yaml"))
+    request = 'Edit {"path": "{output_schema}", "note": "保留中文 {recent_steps}"}'
+    steps = [{"step_id": 3, "reasoning": "Check {x}", "action": {"raw": '{"fn":"pwd"}'}, "observation": "stdout={ok}"}]
+
+    detect_msgs = prompter.detect_messages(request, steps)
+    detect_text = text_of(detect_msgs)
+    assert not images_of(detect_msgs)
+    assert "diagnostic agent" in detect_text
+    assert request in detect_text and "stdout={ok}" in detect_text
+    assert "repetition_or_looping" in detect_text and "action_validity_failure" not in detect_text
+    assert "{output_schema}" in detect_text and "no_failure" in detect_text
+    assert "SENTRY_STATE" not in detect_text
+
+    trig_path = tmp_path / "trig.png"
+    curr_path = tmp_path / "curr.png"
+    trig_bytes = base64.b64decode(picture(1).split(",")[1])
+    curr_bytes = base64.b64decode(picture(2).split(",")[1])
+    trig_path.write_bytes(trig_bytes)
+    curr_path.write_bytes(curr_bytes)
+
+    trigger_ref = {"step_id": 1, "path": str(trig_path)} if image_mode in ("trigger_only", "both") else None
+    current_ref = {"step_id": 6, "path": str(curr_path)} if image_mode in ("current_only", "both") else None
+    if image_mode == "missing_file":
+        trigger_ref = {"step_id": 1, "path": str(tmp_path / "absent.png")}
+        current_ref = {"step_id": 6, "path": str(curr_path)}
+
+    orig = {"failure_type": "progress_failure", "labels": ["repetition_or_looping"],
+            "evidence": [{"step_id": 1, "detail": "Repeated {click}"}], "diagnosis": "Looping"}
+    verify_msgs = prompter.verify_messages(
+        request, orig, ["Click {menu} instead."], steps,
+        trigger_screenshot=trigger_ref, current_screenshot=current_ref,
+    )
+    verify_text = text_of(verify_msgs)
+    verify_imgs = images_of(verify_msgs)
+    assert "recovery-verification agent" in verify_text
+    assert request in verify_text and "Repeated {click}" in verify_text
+    assert "repetition_or_looping" in verify_text
+    expected_count = {"none": 0, "trigger_only": 1, "current_only": 1, "both": 2, "missing_file": 1}[image_mode]
+    assert len(verify_imgs) == expected_count
+    assert ("Failure trigger screenshot, step_id=1" in verify_text) is (image_mode in ("trigger_only", "both"))
+    assert ("Current screenshot, step_id=6" in verify_text) is (image_mode in ("current_only", "both", "missing_file"))
+
+    hard_text = prompter.hard_guidance(
+        HardFailure(error_type="invalid_json", error_detail="Bad {json}", invalid_excerpt="{bad"),
+        '{"response":{"type":"object"}}',
+    )
+    assert HARD in hard_text and "Bad {json}" in hard_text
+
+    soft_text = prompter.soft_guidance(
+        failure_type="progress_failure", labels=["repetition_or_looping"],
+        evidence=[{"step_id": 1, "detail": "Saw {same}"}], diagnosis="Stuck {here}",
+        advice=["Try {other}"], retrieved_experiences=[],
+    )
+    assert SOFT in soft_text and "Saw {same}" in soft_text and "Try {other}" in soft_text
+    assert "Relevant verified recovery experiences" not in soft_text
+
+
+def test_ut_2_2_01_window_and_hard_interruption_counting():
+    from ufo.agents.processors.schemas.sentry_schema import ActiveSoft, CompactAction, CompactStep, HardFailure, SoftFailure
+    from ufo.agents.processors.strategies.sentry_evaluation_strategy import (
+        advance_recovery_window,
+        record_hard_failure_in_state,
+    )
+
+    def make_step(step_id):
+        return CompactStep(step_id=step_id, reasoning=f"Step {step_id}",
+                           action=CompactAction(raw="pwd"), observation=f"obs {step_id}").model_dump()
+
+    trig = make_step(12)
+    state = {
+        "recent_steps": [trig],
+        "active_hard": None,
+        "active_soft": ActiveSoft(
+            event_id="evt-12",
+            original_failure=SoftFailure(
+                failure_type="progress_failure", labels=["repetition_or_looping"],
+                evidence=[{"step_id": 12, "detail": "Repeated action"}], diagnosis="Loop",
+            ),
+            recovery_advice=["Try a different tool."],
+            status="recovering",
+            recovery_count=0,
+            trigger_step=CompactStep.model_validate(trig),
+            trigger_screenshot={"step_id": 12, "path": "/tmp/step12.png"},
+        ).model_dump(),
+        "pending_guidance": None,
+        "last_verification": None,
+    }
+    assert state["active_soft"]["recovery_count"] == 0
+
+    # Steps 13 and 14: valid recovery steps #1 and #2.
+    assert advance_recovery_window(state, make_step(13)) is False
+    assert advance_recovery_window(state, make_step(14)) is False
+    assert state["active_soft"]["recovery_count"] == 2
+    assert [s["step_id"] for s in state["recent_steps"]] == [12, 13, 14]
+
+    # Step 15 and duplicate step 15b: hard failures suspend without sliding or resetting count.
+    hf = HardFailure(error_type="invalid_json", error_detail="Bad JSON", invalid_excerpt="{bad")
+    record_hard_failure_in_state(state, hf, "fix json 1")
+    record_hard_failure_in_state(state, hf, "fix json 2")
+    assert state["active_soft"]["status"] == "pending"
+    assert state["active_soft"]["recovery_count"] == 2
+    assert [s["step_id"] for s in state["recent_steps"]] == [12, 13, 14]
+    assert state["pending_guidance"] == {"kind": "hard", "text": "fix json 2"}
+
+    # Step 16 (corrected): resumes recovering and becomes recovery step #3.
+    assert advance_recovery_window(state, make_step(16)) is False
+    assert state["active_soft"]["status"] == "recovering"
+    assert state["active_soft"]["recovery_count"] == 3
+
+    # Step 17 (#4), Step 18 (#5 -> ready to verify).
+    assert advance_recovery_window(state, make_step(17)) is False
+    assert advance_recovery_window(state, make_step(18)) is True
+    assert state["active_soft"]["recovery_count"] == 5
+    assert [s["step_id"] for s in state["recent_steps"]] == [13, 14, 16, 17, 18]
+
+
+@pytest.mark.parametrize("outcome", ["resolved", "unresolved", "unverified"])
+def test_ut_2_2_02_verification_outcomes_and_snapshot_isolation(outcome):
+    from ufo.agents.processors.schemas.sentry_schema import (
+        ActiveSoft, CompactAction, CompactStep, SoftFailure, VerificationResult,
+    )
+    from ufo.agents.processors.strategies.sentry_evaluation_strategy import apply_verification_outcome
+    from ufo.prompter.sentry_prompter import SentryPrompter
+    from conftest import SOFT
+
+    prompter = SentryPrompter(str(ROOT / "ufo/prompts/sentry.yaml"))
+    steps = [
+        CompactStep(step_id=i, reasoning=f"r{i}", action=CompactAction(raw="pwd"), observation=f"o{i}").model_dump()
+        for i in range(1, 6)
+    ]
+    trig = CompactStep(step_id=0, reasoning="r0", action=CompactAction(raw="pwd"), observation="o0")
+    active_obj = ActiveSoft(
+        event_id="evt-99",
+        original_failure=SoftFailure(
+            failure_type="progress_failure", labels=["repetition_or_looping"],
+            evidence=[{"step_id": 0, "detail": "Repeated"}], diagnosis="Looping",
+        ),
+        recovery_advice=["Initial advice"],
+        retrieved_experiences=[{"trigger_pattern": "old hint"}],
+        status="recovering",
+        recovery_count=5,
+        trigger_step=trig,
+        trigger_screenshot={"step_id": 0, "path": "/tmp/step0.png"},
+    ).model_dump()
+    state = {"recent_steps": steps, "active_soft": active_obj, "pending_guidance": None, "last_verification": None}
+
+    if outcome == "resolved":
+        result = VerificationResult(
+            recovery_status="resolved",
+            evidence=[{"step_id": 5, "detail": "Loop stopped."}],
+            diagnosis="Recovered cleanly.",
+            advice=[],
+        )
+    elif outcome == "unresolved":
+        result = VerificationResult(
+            recovery_status="unresolved",
+            evidence=[{"step_id": 5, "detail": "Still looping."}],
+            diagnosis="Still repeating.",
+            advice=["Use shortcut instead."],
+        )
+    else:
+        result = None
+
+    snapshot = apply_verification_outcome(state, "Inspect file", result, prompter)
+    assert state["last_verification"]["status"] == outcome
+
+    if outcome == "resolved":
+        assert snapshot is not None and state["active_soft"] is None and state["pending_guidance"] is None
+        # Mutating the original dict or state must not leak into the deep-copied snapshot.
+        active_obj["original_failure"]["labels"].append("mutated")
+        state["recent_steps"].clear()
+        assert snapshot["event_id"] == "evt-99"
+        assert snapshot["original_failure"]["labels"] == ["repetition_or_looping"]
+        assert [s["step_id"] for s in snapshot["recent_steps"]] == [1, 2, 3, 4, 5]
+        assert snapshot["verification"]["recovery_status"] == "resolved"
+    elif outcome == "unresolved":
+        assert snapshot is None
+        active = state["active_soft"]
+        assert active["recovery_count"] == 0
+        assert active["original_failure"]["diagnosis"] == "Looping"
+        assert active["trigger_screenshot"] == {"step_id": 0, "path": "/tmp/step0.png"}
+        assert active["recovery_advice"] == ["Use shortcut instead."]
+        assert state["pending_guidance"]["kind"] == "soft"
+        assert SOFT in state["pending_guidance"]["text"]
+        assert "Use shortcut instead." in state["pending_guidance"]["text"]
+        assert "Relevant verified recovery experiences" not in state["pending_guidance"]["text"]
+    else:
+        assert snapshot is None
+        active = state["active_soft"]
+        assert active["recovery_count"] == 0
+        assert active["original_failure"]["diagnosis"] == "Looping"
+        assert active["trigger_screenshot"] == {"step_id": 0, "path": "/tmp/step0.png"}
+        assert active["recovery_advice"] == ["Initial advice"]
+        assert state["pending_guidance"] is None

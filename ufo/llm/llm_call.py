@@ -71,6 +71,7 @@ def get_completions(
         AgentType.OPERATOR,
         AgentType.BACKUP,
         AgentType.CONSTELLATION,
+        AgentType.SENTRY,
     ]:
         agent_type = agent
     elif agent == AgentType.EVALUATION:

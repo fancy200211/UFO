@@ -30,6 +30,7 @@ def get_agent_config(agent_type: str) -> Dict[str, Any]:
         AgentType.APP,
         AgentType.BACKUP,
         AgentType.EVALUATION,
+        AgentType.SENTRY,
         AgentType.OPERATOR,
         AgentType.PREFILL,
         AgentType.FILTER,
@@ -42,6 +43,7 @@ def get_agent_config(agent_type: str) -> Dict[str, Any]:
             AgentType.APP: ufo_config.app_agent,
             AgentType.BACKUP: ufo_config.backup_agent,
             AgentType.EVALUATION: ufo_config.evaluation_agent,
+            AgentType.SENTRY: ufo_config.sentry_agent,
             AgentType.OPERATOR: ufo_config.operator,
             AgentType.PREFILL: ufo_config.host_agent,  # Prefill uses HOST_AGENT config
             AgentType.FILTER: ufo_config.host_agent,  # Filter uses HOST_AGENT config

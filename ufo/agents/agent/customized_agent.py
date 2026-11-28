@@ -1,7 +1,9 @@
 import logging
 from typing import Any, Dict, List, Union
+from config.config_loader import get_ufo_config
 from ufo.agents.agent.app_agent import AppAgent
 from ufo.agents.agent.basic import AgentRegistry
+from ufo.agents.agent.sentry_agent import SentryAgent
 from ufo.agents.memory.blackboard import Blackboard
 from ufo.agents.processors.customized.customized_agent_processor import (
     CustomizedProcessor,
@@ -73,6 +75,10 @@ class LinuxAgent(CustomizedAgent):
 
         self._context_provision_executed = False
         self.logger = logging.getLogger(__name__)
+        sentry_cfg = get_ufo_config().sentry_agent
+        self.sentry_agent = (
+            SentryAgent(sentry_cfg.prompt) if sentry_cfg.enabled else None
+        )
 
         self.logger.info(
             f"Main prompt: {main_prompt}, Example prompt: {example_prompt}"

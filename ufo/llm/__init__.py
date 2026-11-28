@@ -13,3 +13,4 @@ class AgentType(str, Enum):
     PREFILL = "PREFILL_AGENT"
     FILTER = "FILTER_AGENT"
     BACKUP = "BACKUP_AGENT"
+    SENTRY = "SENTRY_AGENT"

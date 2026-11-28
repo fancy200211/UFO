@@ -12,6 +12,7 @@ This module implements the architecture for Customized Agent processing, providi
 - Robust error handling and recovery mechanisms
 """
 
+import asyncio
 from typing import TYPE_CHECKING
 from config.config_loader import get_ufo_config
 from ufo.agents.processors.app_agent_processor import AppAgentProcessor
@@ -129,6 +130,19 @@ class LinuxAgentProcessor(CustomizedProcessor):
         # Core middleware (order matters)
         self.middleware_chain = [LinuxLoggingMiddleware()]
 
+    async def process(self):
+        try:
+            return await super().process()
+        except asyncio.CancelledError:
+            if get_ufo_config().sentry_agent.enabled:
+                from ufo.agents.processors.strategies.sentry_evaluation_strategy import mark_incomplete
+
+                mark_incomplete(
+                    self.global_context,
+                    "Task was cancelled before recovery verification completed.",
+                )
+            raise
+
     def _finalize_processing_context(
         self, processing_context: ProcessingContext
     ) -> None:
@@ -145,6 +159,20 @@ class LinuxAgentProcessor(CustomizedProcessor):
             result = processing_context.get_local("result")
             if result:
                 self.global_context.set(ContextNames.ROUND_RESULT, result)
+
+            cfg = get_ufo_config()
+            if cfg.sentry_agent.enabled:
+                status = processing_context.get_local("status")
+                session_step = self.global_context.get(ContextNames.SESSION_STEP) or 0
+                if status in ("FINISH", "FAIL") or session_step >= cfg.system.max_step:
+                    from ufo.agents.processors.strategies.sentry_evaluation_strategy import mark_incomplete
+
+                    reason = (
+                        f"Task ended with status {status} before recovery verification completed."
+                        if status in ("FINISH", "FAIL")
+                        else "Task reached maximum step limit before recovery verification completed."
+                    )
+                    mark_incomplete(self.global_context, reason)
 
         except Exception as e:
             self.logger.warning(f"Failed to update ContextNames from results: {e}")

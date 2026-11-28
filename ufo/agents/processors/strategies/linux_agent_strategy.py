@@ -369,6 +369,14 @@ class LinuxLoggingMiddleware(AppAgentLoggingMiddleware):
         context.set_local("status", "FAIL")
         context.set_local("result", str(error))
         context.global_context.set(ContextNames.ROUND_RESULT, str(error))
+        from config.config_loader import get_ufo_config
+        if get_ufo_config().sentry_agent.enabled:
+            from ufo.agents.processors.strategies.sentry_evaluation_strategy import mark_incomplete
+
+            mark_incomplete(
+                context.global_context,
+                f"Task failed with error before recovery verification completed: {error}",
+            )
 
     def starting_message(self, context: ProcessingContext) -> str:
         """

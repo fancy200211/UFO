@@ -207,8 +207,12 @@ def rounds(lab):
     session, desktop = lab.session()
     current = session.create_new_round()
     agent = current.agent
-    async def run(response):
+    async def run(response, *, detect=None, verify=None):
         lab.provider.scripts["plan"].append(response)
+        if detect is not None:
+            lab.provider.scripts["detect"].append(detect)
+        if verify is not None:
+            lab.provider.scripts["verify"].append(verify)
         await agent.process(session.context)
         return agent.processor.processing_context
     return SimpleNamespace(run=run, agent=agent, session=session, context=session.context,
